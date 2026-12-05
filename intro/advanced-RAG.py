@@ -1,39 +1,35 @@
-from openai import OpenAI
-from common.config import MODEL_NAME, OLLAMA_API_KEY
-from search import ElasticRetriever
-from common.rag_helper import INSTRUCTIONS
-from common.rag_pipeline import RAGPipeline
-from dotenv import load_dotenv
 import os
 
-load_dotenv()
+from openai import OpenAI
 
-client = OpenAI(
-    base_url=os.getenv("OLLAMA_BASE_URL"),
-    api_key=os.getenv("OLLAMA_API_KEY"),
-)
-
-retriever = ElasticRetriever()
-
-rag = RAGPipeline(
-    retriever=retriever,
-    llm_client=client,
-    model_name=MODEL_NAME,
-    instructions=INSTRUCTIONS,
-)
-
+from common.config import MODEL_NAME
+from common.rag_helper import INSTRUCTIONS
+from common.rag_pipeline import RAGPipeline
+from intro.search import ElasticRetriever
 
 QUESTION = "hey,can i still join the course?"
-answer = rag.ask(QUESTION)
-print(answer)
 
 
+def main() -> None:
+    # Uses OpenAI by default. Set OLLAMA_BASE_URL / OLLAMA_API_KEY
+    # to point the same client at a local Ollama endpoint.
+    client = OpenAI(
+        base_url=os.getenv("OLLAMA_BASE_URL"),
+        api_key=os.getenv("OLLAMA_API_KEY"),
+    )
+
+    retriever = ElasticRetriever()
+
+    rag = RAGPipeline(
+        retriever=retriever,
+        llm_client=client,
+        model_name=MODEL_NAME,
+        instructions=INSTRUCTIONS,
+    )
+
+    answer = rag.ask(QUESTION)
+    print(answer)
 
 
-
-
-
-
-
-
-
+if __name__ == "__main__":
+    main()

@@ -84,6 +84,8 @@ def main():
         generate_actions(documents),
     )
 
+    es_client.indices.refresh(index=INDEX_NAME)
+
     print(
         f"Indexed {len(documents)} documents into {INDEX_NAME}"
     )
