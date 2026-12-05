@@ -1,50 +1,41 @@
-from openai import OpenAI
-from common.config import OPENAI_API_KEY, MODEL_NAME
-from intro.search import ElasticRetriever
+"""Tool-calling agent over the course FAQ (OpenAI Responses API + Elasticsearch).
+
+The model decides when to call the `search` tool; each call runs a real
+Elasticsearch BM25 search and the result is sent back to the model until it
+produces a final answer or the iteration limit is reached.
+
+Run from the repository root (requires Elasticsearch and an OpenAI API key):
+
+    python -m agents.my_agents --question "Can I still join the course?"
+"""
+
+import argparse
 import json
-from dataclasses import dataclass
 
-#Step1
-openai_client = OpenAI(api_key=OPENAI_API_KEY)
+DEFAULT_QUESTION = "I just discovered the course, can I still join it?"
 
-retriever = ElasticRetriever()
-
-def agent_search(query):
-    return retriever.search(query=query)
-
-#Step2
-
-search_tool = {
+SEARCH_TOOL = {
     "type": "function",
-    "name": "agent_search",
+    "name": "search",
     "description": "Search the FAQ database for entries matching the given query.",
     "parameters": {
         "type": "object",
         "properties": {
             "query": {
                 "type": "string",
-                "description": "Search query text to look up in the course FAQ."
+                "description": "Search query text to look up in the course FAQ.",
             }
         },
         "required": ["query"],
-        "additionalProperties": False
-    }
+        "additionalProperties": False,
+    },
 }
 
-@dataclass
-class FunсtionalToolCall:
-    name: str
-    call_id: str
-    arguments: str
-    
-    
-
-#Step3 
-orchestrator_instructions = """
+ORCHESTRATOR_INSTRUCTIONS = """
 You're a course teaching assistant.
 You're given a question from a course student and your task is to answer it.
 
-If you want to look up information, use the search function. 
+If you want to look up information, use the search function.
 Use as many keywords from the user question as possible when making first requests.
 
 Make multiple searches.
@@ -55,76 +46,98 @@ based on the results you get from the search.
 At the end, ask if there are other areas that the user wants to explore.
 """.strip()
 
-#Step4
 
-def make_functional_call(functional_call: FunсtionalToolCall) -> dict[str, str]:
-    call_args = json.loads(functional_call.arguments)
-    
-    if functional_call.name == 'agent_search':
-        search_result = agent_search(**call_args)
+def make_functional_call(functional_call, retriever) -> dict[str, str]:
+    """Execute one function_call item and build its function_call_output."""
+    if functional_call.name == "search":
+        try:
+            call_args = json.loads(functional_call.arguments)
+            result = retriever.search(query=call_args["query"])
+        except (json.JSONDecodeError, KeyError, TypeError) as error:
+            result = {"error": f"Invalid arguments for search: {error}"}
     else:
-        raise ValueError(f"Unsupported functional call: {functional_call.name}")
-        
-    search_result_json = json.dumps(search_result, indent=2)
-    
+        # Reported back to the model instead of crashing the loop.
+        result = {"error": f"Unknown tool: {functional_call.name}"}
+
     return {
         "type": "function_call_output",
         "call_id": functional_call.call_id,
-        "output": search_result_json,
+        "output": json.dumps(result, ensure_ascii=False),
     }
-    
-    
-def agent_loop(question: str, 
-               model_name: str,
-               max_iter: int = 5):
-    
-    messages=[
-        {"role": "developer", "content": orchestrator_instructions},
-        {"role": "user", "content": question}  
+
+
+def message_text(message) -> str:
+    """Concatenate the text parts of an output message (skips refusals)."""
+    return "".join(
+        part.text for part in message.content if part.type == "output_text"
+    )
+
+
+def agent_loop(
+    question: str,
+    client,
+    retriever,
+    model_name: str,
+    max_iter: int = 5,
+) -> str | None:
+    """Return the model's final answer, or None if max_iter is reached first."""
+    messages = [
+        {"role": "developer", "content": ORCHESTRATOR_INSTRUCTIONS},
+        {"role": "user", "content": question},
     ]
-    
-    i = 1
-    last_answer = None
-    
-    while i <= max_iter:
-        print(f"Iteration number # {i}")
-        has_function_calls = False
-        response = openai_client.responses.create(
+
+    for i in range(1, max_iter + 1):
+        print(f"Iteration #{i}")
+
+        response = client.responses.create(
             model=model_name,
             input=messages,
-            tools=[search_tool]
-            )
-        
+            tools=[SEARCH_TOOL],
+        )
         messages.extend(response.output)
-        
+
+        has_function_calls = False
+        last_answer = None
+
         for item in response.output:
             if item.type == "function_call":
-                call_json = make_functional_call(item)
-                messages.append(call_json)
+                print(f"  tool call: {item.name}({item.arguments})")
+                messages.append(make_functional_call(item, retriever))
                 has_function_calls = True
-            
             elif item.type == "message":
-                last_answer = item.content[0].text
-                
-            else:
-                raise TypeError(f"There is no type {item.type}")
-                
-            
-        i += 1
+                last_answer = message_text(item)
+            # Other item types (e.g. reasoning) are kept in `messages` only.
+
         if not has_function_calls:
-            break
-        
-    return last_answer
+            return last_answer
+
+    return None
 
 
+def main() -> None:
+    from openai import OpenAI
+
+    from common.config import MODEL_NAME, OPENAI_API_KEY
+    from intro.search import ElasticRetriever
+
+    parser = argparse.ArgumentParser(description="Course FAQ tool-calling agent")
+    parser.add_argument("--question", default=DEFAULT_QUESTION)
+    parser.add_argument("--max-iter", type=int, default=5)
+    args = parser.parse_args()
+
+    answer = agent_loop(
+        question=args.question,
+        client=OpenAI(api_key=OPENAI_API_KEY),
+        retriever=ElasticRetriever(),
+        model_name=MODEL_NAME,
+        max_iter=args.max_iter,
+    )
+
+    if answer is None:
+        print(f"No final answer within {args.max_iter} iterations.")
+    else:
+        print(answer)
 
 
-
-                
-            
-        
-        
-    
-    
-    
-    
+if __name__ == "__main__":
+    main()
